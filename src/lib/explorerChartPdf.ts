@@ -169,7 +169,9 @@ export async function buildExplorerReportPdfBytes(
 
   drawLine('HRIS — Laporan chart Cari berdasarkan kebutuhan', true, 14)
   drawLine(`Diekspor: ${new Date().toLocaleString('id-ID')}`, false, 10)
-  drawLine(`Dimensi 1: ${snapshot.focusedDim ?? '—'} · Chart 2-3: ${(snapshot.combinedChartDims ?? []).join(', ') || '—'}`, false, 9)
+  const d1 = snapshot.activeDims[0] ?? '—'
+  const d23 = snapshot.activeDims.slice(1, 3).join(', ') || (snapshot.combinedChartDims ?? []).join(', ') || '—'
+  drawLine(`Chart D1–D3 (urutan ruang pilihan): ${d1} · ${d23}`, false, 9)
   y -= 8
 
   for (const slide of slides) {

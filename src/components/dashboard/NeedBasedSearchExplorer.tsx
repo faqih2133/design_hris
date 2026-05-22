@@ -18,10 +18,10 @@ import {
   Cake,
   Eye,
   EyeOff,
+  Filter,
   CalendarCheck,
   CalendarClock,
   ClipboardCheck,
-  Filter,
   GitBranch,
   Globe2,
   GraduationCap,
@@ -660,7 +660,6 @@ function getEmployeeFacetValue(emp: EmployeeRow, dim: DimId): string {
 const COMBINED_CHART_MAX_CATS = 6
 const COMBINED_CHART_MAX_EXTRA_DIMS = 2
 const COMBINED_CHART_MAX_CATS_3WAY = 4
-/** Maks. kombinasi dim2·dim3 — lebih sedikit agar kolom/stack tidak rapat. */
 const COMBINED_CHART_MAX_SERIES = 6
 const COMBINED_BAR_PALETTE = [
   '#0369a1',
@@ -680,11 +679,11 @@ const TEMPORAL_CHART_DIMS = new Set<DimId>(['birthYear', 'retireYear', 'acYear',
 /** Dimensi yang memakai geochart Indonesia (bukan chart batang/garis biasa). */
 const GEO_CHART_DIMS = new Set<DimId>(['island', 'province', 'city'])
 
-function isTemporalChartDim(dim: DimId) {
+export function isTemporalChartDim(dim: DimId) {
   return TEMPORAL_CHART_DIMS.has(dim)
 }
 
-function isGeoChartDim(dim: DimId) {
+export function isGeoChartDim(dim: DimId) {
   return GEO_CHART_DIMS.has(dim)
 }
 
@@ -714,7 +713,7 @@ function pickTopFacetCategories(
     .map((x) => x.name)
 }
 
-function buildDimOnlyChartData(
+export function buildDimOnlyChartData(
   dimId: DimId,
   employeeRows: EmployeeRow[],
   dimFilterOptions: Partial<Record<DimId, string[]>>,
@@ -890,6 +889,7 @@ type Props = {
 export function NeedBasedSearchExplorer(_: Props) {
   const sidebarScrollRef = useRef<HTMLElement | null>(null)
   const detailScrollRef = useRef<HTMLDivElement | null>(null)
+  const suppressCardClickRef = useRef(false)
   const [stagedDims, setStagedDims] = useState<DimId[]>(() => [])
   const activeDims = useMemo(() => new Set(stagedDims), [stagedDims])
   const [focusedDim, setFocusedDim] = useState<DimId | null>(null)
@@ -909,14 +909,16 @@ export function NeedBasedSearchExplorer(_: Props) {
   /** Filter isi dimensi untuk tampilan chart: dimensi -> nilai yang dicentang. */
   const [chartValueFilters, setChartValueFilters] = useState<Partial<Record<DimId, Set<string>>>>({})
   const [chartFilterPanelOpen, setChartFilterPanelOpen] = useState(false)
-  /** Dimensi kedua pada chart gabungan (dimensi pertama = activeViewDim). */
-  /** Maks. 2 dimensi chart (dimensi 2 & 3); dimensi 1 = kartu aktif di ruang pilihan. */
   const [combinedChartDims, setCombinedChartDims] = useState<DimId[]>([])
   const [showChartTrend, setShowChartTrend] = useState(false)
   const [combinedDimBSearch, setCombinedDimBSearch] = useState('')
   const [combinedDimBPanelOpen, setCombinedDimBPanelOpen] = useState(false)
+  const [reorderDimId, setReorderDimId] = useState<DimId | null>(null)
+  /** Klik kartu di ruang pilihan → tampilkan chart dimensi itu (bukan mix). */
+  const [dimCardPreview, setDimCardPreview] = useState(true)
 
   const toggleCombinedChartDim = useCallback((id: DimId) => {
+    setDimCardPreview(false)
     setCombinedChartDims((prev) => {
       if (prev.includes(id)) return prev.filter((x) => x !== id)
       if (prev.length >= COMBINED_CHART_MAX_EXTRA_DIMS) return prev
@@ -924,17 +926,24 @@ export function NeedBasedSearchExplorer(_: Props) {
     })
   }, [])
 
-  /** Dimensi yang dipakai chart gabungan (dimensi 1 + hingga 2 chart dimensi). */
+  const selectDimCardForChart = useCallback((id: DimId) => {
+    setFocusedDim(id)
+    setDimCardPreview(true)
+  }, [])
+
+  /** Filter nilai: semua dimensi di ruang pilihan + dimensi mix (D2/D3). */
   const chartFilterDims = useMemo(() => {
     const ids: DimId[] = []
-    if (activeViewDim) ids.push(activeViewDim)
+    for (const id of stagedDims) {
+      if (!ids.includes(id)) ids.push(id)
+    }
+    if (activeViewDim && !ids.includes(activeViewDim)) ids.push(activeViewDim)
     for (const id of combinedChartDims) {
-      if (id !== activeViewDim && !ids.includes(id)) ids.push(id)
+      if (!ids.includes(id)) ids.push(id)
     }
     return ids
-  }, [activeViewDim, combinedChartDims])
+  }, [stagedDims, activeViewDim, combinedChartDims])
 
-  const [showFilteredEmployees, setShowFilteredEmployees] = useState(false)
   const [genderPicked, setGenderPicked] = useState<'laki' | 'perempuan' | 'both' | null>(null)
   const [jenisPegawaiPicks, setJenisPegawaiPicks] = useState<Set<JenisPegawai>>(() => new Set())
   const [cityPicks, setCityPicks] = useState<Set<string>>(() => new Set())
@@ -1021,16 +1030,32 @@ export function NeedBasedSearchExplorer(_: Props) {
   }, [])
 
   const addStagedDim = useCallback((id: DimId) => {
-    setStagedDims((prev) => (prev.includes(id) ? prev : [...prev, id]))
+    setStagedDims((prev) => {
+      if (prev.includes(id)) return prev
+      const next = [...prev, id]
+      if (prev.length === 0) {
+        setFocusedDim(id)
+        setDimCardPreview(true)
+      }
+      return next
+    })
   }, [])
 
-  const activeDimsKey = [...stagedDims].sort().join(',')
-  useEffect(() => {
-    setFocusedDim((f) => {
-      if (f && activeDims.has(f)) return f
-      return DIMENSIONS.find((d) => activeDims.has(d.id))?.id ?? null
+  const moveStagedDim = useCallback((id: DimId, toIndex: number) => {
+    setStagedDims((prev) => {
+      const from = prev.indexOf(id)
+      if (from < 0) return prev
+      const clamped = Math.max(0, Math.min(toIndex, prev.length - 1))
+      const next = [...prev]
+      next.splice(from, 1)
+      next.splice(clamped, 0, id)
+      return next
     })
-  }, [activeDimsKey, activeDims])
+  }, [])
+
+  useEffect(() => {
+    if (focusedDim && !activeDims.has(focusedDim)) setFocusedDim(null)
+  }, [focusedDim, activeDims])
 
   const clearCompositionChartPicks = useCallback(() => {
     setCompositionPickGender(null)
@@ -1045,7 +1070,7 @@ export function NeedBasedSearchExplorer(_: Props) {
     setShowChartTrend(false)
     setChartValueFilters({})
     setChartFilterPanelOpen(false)
-    setShowFilteredEmployees(false)
+    setCombinedDimBPanelOpen(false)
     setFocusedDim(null)
     setGenderPicked(null)
     clearCompositionChartPicks()
@@ -1124,7 +1149,6 @@ export function NeedBasedSearchExplorer(_: Props) {
       ),
     )
     const focus = snap.focusedDim && dimOk(snap.focusedDim) ? snap.focusedDim : null
-    setStagedDims(snap.activeDims.filter(dimOk))
     setFocusedDim(focus)
     setShowDimSidebar(snap.showDimSidebar)
     setGenderPicked(snap.genderPicked)
@@ -1143,24 +1167,20 @@ export function NeedBasedSearchExplorer(_: Props) {
     setCompositionPickRank(snap.compositionPickRank)
     setCompositionPickJabatan(snap.compositionPickJabatan ?? null)
 
+    setStagedDims(snap.activeDims.filter(dimOk))
+
     let chartDims: DimId[] = []
     if (snap.combinedChartDims?.length) {
       chartDims = snap.combinedChartDims.filter(dimOk).slice(0, COMBINED_CHART_MAX_EXTRA_DIMS)
-    } else {
-      const fromActive = snap.activeDims
-        .filter(dimOk)
-        .filter((id) => id !== focus)
-        .filter((id) => (focus && isGeoChartDim(focus) ? true : !isGeoChartDim(id)))
-      chartDims = fromActive.slice(0, COMBINED_CHART_MAX_EXTRA_DIMS) as DimId[]
     }
-    const chartDimsFinal = chartDims.filter((id) => id !== focus)
-    setCombinedChartDims(chartDimsFinal)
+    setCombinedChartDims(chartDims.filter((id) => id !== focus))
 
     setShowChartTrend(Boolean(snap.showChartTrend))
 
     const chartDimsForFilter = new Set<DimId>()
+    for (const id of snap.activeDims.filter(dimOk)) chartDimsForFilter.add(id)
     if (focus) chartDimsForFilter.add(focus)
-    for (const id of chartDimsFinal) chartDimsForFilter.add(id)
+    for (const id of chartDims) chartDimsForFilter.add(id)
 
     const filters: Partial<Record<DimId, Set<string>>> = {}
     if (snap.chartValueFilters) {
@@ -1438,20 +1458,13 @@ export function NeedBasedSearchExplorer(_: Props) {
   }, [])
 
   const rowMatches = useCallback(
-    (
-      emp: EmployeeRow,
-      legacyOmit: Partial<Record<'gender' | 'jenis' | 'grade' | 'island' | 'rank' | 'education' | 'educationStatus' | 'generation' | 'city' | 'religion' | 'province', true>> = {},
-      omitFacetForDim?: DimId,
-    ) => {
+    (emp: EmployeeRow, legacyOmit: Parameters<typeof rowMatchesLegacy>[1] = {}) => {
       if (!rowMatchesLegacy(emp, legacyOmit)) return false
       for (const dim of chartFilterDims) {
-        if (omitFacetForDim === dim) continue
         const filterSet = chartValueFilters[dim]
         if (filterSet === undefined) continue
-        // Set kosong = pengguna sengaja kosongkan centang (bukan "belum diinisialisasi")
         if (filterSet.size === 0) return false
-        const v = getEmployeeFacetValue(emp, dim)
-        if (!filterSet.has(v)) return false
+        if (!filterSet.has(getEmployeeFacetValue(emp, dim))) return false
       }
       return true
     },
@@ -1461,41 +1474,41 @@ export function NeedBasedSearchExplorer(_: Props) {
   const employeeRows = useMemo(() => allEmployees.filter((e) => rowMatches(e)), [allEmployees, rowMatches])
 
   const gradeOptionsInScope = useMemo(
-    () => GOLONGAN_OPTIONS.filter((g) => allEmployees.some((e) => rowMatches(e, { grade: true }) && e.golongan === g)),
-    [allEmployees, rowMatches],
+    () => GOLONGAN_OPTIONS.filter((g) => allEmployees.some((e) => rowMatchesLegacy(e, { grade: true }) && e.golongan === g)),
+    [allEmployees, rowMatchesLegacy],
   )
   const rankOptionsInScope = useMemo(
-    () => RANK_LEVEL_OPTIONS.filter((r) => allEmployees.some((e) => rowMatches(e, { rank: true }) && e.jenjangPegawai === r)),
-    [allEmployees, rowMatches],
+    () => RANK_LEVEL_OPTIONS.filter((r) => allEmployees.some((e) => rowMatchesLegacy(e, { rank: true }) && e.jenjangPegawai === r)),
+    [allEmployees, rowMatchesLegacy],
   )
   const religionOptionsInScope = useMemo(
-    () => MOCK_RELIGION.filter((r) => allEmployees.some((e) => rowMatches(e, { religion: true }) && e.agama === r.name)),
-    [allEmployees, rowMatches],
+    () => MOCK_RELIGION.filter((r) => allEmployees.some((e) => rowMatchesLegacy(e, { religion: true }) && e.agama === r.name)),
+    [allEmployees, rowMatchesLegacy],
   )
   const jenisOptionsInScope = useMemo(
-    () => JENIS_PEGAWAI.filter((j) => allEmployees.some((e) => rowMatches(e, { jenis: true }) && e.jenisPegawai === j)),
-    [allEmployees, rowMatches],
+    () => JENIS_PEGAWAI.filter((j) => allEmployees.some((e) => rowMatchesLegacy(e, { jenis: true }) && e.jenisPegawai === j)),
+    [allEmployees, rowMatchesLegacy],
   )
   const educationOptionsInScope = useMemo(
     () =>
       EDUCATION_OPTIONS.filter((ed) =>
-        allEmployees.some((e) => rowMatches(e, { education: true }) && e.pendidikan === ed),
+        allEmployees.some((e) => rowMatchesLegacy(e, { education: true }) && e.pendidikan === ed),
       ),
-    [allEmployees, rowMatches],
+    [allEmployees, rowMatchesLegacy],
   )
   const educationStatusOptionsInScope = useMemo(
     () =>
       EDUCATION_STATUS_OPTIONS.filter((s) =>
-        allEmployees.some((e) => rowMatches(e, { educationStatus: true }) && e.kondisiLulusan === s),
+        allEmployees.some((e) => rowMatchesLegacy(e, { educationStatus: true }) && e.kondisiLulusan === s),
       ),
-    [allEmployees, rowMatches],
+    [allEmployees, rowMatchesLegacy],
   )
   const generationOptionsInScope = useMemo(
     () =>
       GENERATION_OPTIONS.filter((g) =>
-        allEmployees.some((e) => rowMatches(e, { generation: true }) && e.generasi === g),
+        allEmployees.some((e) => rowMatchesLegacy(e, { generation: true }) && e.generasi === g),
       ),
-    [allEmployees, rowMatches],
+    [allEmployees, rowMatchesLegacy],
   )
 
   useEffect(() => {
@@ -1563,16 +1576,21 @@ export function NeedBasedSearchExplorer(_: Props) {
 
   const anyFilterActive = anyDim
   const activeViewDimMeta = activeViewDim ? DIMENSIONS.find((x) => x.id === activeViewDim) : undefined
+  const geoMapDim = useMemo(() => {
+    if (focusedDim && stagedDims.includes(focusedDim) && isGeoChartDim(focusedDim)) return focusedDim
+    const first = stagedDims[0]
+    if (first && isGeoChartDim(first)) return first
+    return null
+  }, [focusedDim, stagedDims])
 
-  /** Peta hanya saat kartu aktif (klik) = Pulau, Provinsi, atau Kota — bukan karena dimensi geo lain ikut di ruang pilihan. */
-  const showGeoMap = Boolean(activeViewDim && isGeoChartDim(activeViewDim))
+  const showGeoMap = Boolean(geoMapDim)
 
   useEffect(() => {
-    if (!activeViewDim || !isGeoChartDim(activeViewDim)) return
-    if (activeViewDim === 'island') setGeoMapLevel('pulau')
-    else if (activeViewDim === 'province') setGeoMapLevel('provinsi')
-    else if (activeViewDim === 'city') setGeoMapLevel('kota')
-  }, [activeViewDim])
+    if (!geoMapDim) return
+    if (geoMapDim === 'island') setGeoMapLevel('pulau')
+    else if (geoMapDim === 'province') setGeoMapLevel('provinsi')
+    else if (geoMapDim === 'city') setGeoMapLevel('kota')
+  }, [geoMapDim])
 
   useEffect(() => {
     if (showGeoMap) return
@@ -1586,7 +1604,6 @@ export function NeedBasedSearchExplorer(_: Props) {
     [combinedChartDims],
   )
 
-  /** Grafik garis tren jika ada dimensi waktu (tahun) di kombinasi chart. */
   const chartTrendEligible = useMemo(() => {
     if (!activeViewDim) return false
     const dimA = activeViewDim
@@ -1600,9 +1617,11 @@ export function NeedBasedSearchExplorer(_: Props) {
   useEffect(() => {
     if (!chartTrendEligible) setShowChartTrend(false)
   }, [chartTrendEligible])
+
   const combinedDimBCandidates = useMemo(
-    () => (activeViewDim ? DIMENSIONS.filter((d) => d.id !== activeViewDim) : DIMENSIONS),
-    [activeViewDim],
+    () =>
+      DIMENSIONS.filter((d) => !stagedDims.includes(d.id) && d.id !== activeViewDim),
+    [stagedDims, activeViewDim],
   )
   const filteredCombinedDimBCandidates = useMemo(() => {
     const q = combinedDimBSearch.trim().toLowerCase()
@@ -1628,7 +1647,10 @@ export function NeedBasedSearchExplorer(_: Props) {
   }, [activeViewDim])
 
   useEffect(() => {
-    if (!anyFilterActive) setShowFilteredEmployees(false)
+    setCombinedChartDims((prev) => prev.filter((id) => !stagedDims.includes(id)))
+  }, [stagedDims])
+
+  useEffect(() => {
   }, [anyFilterActive])
 
   const dimsForSidebar = useMemo(() => {
@@ -1738,10 +1760,14 @@ export function NeedBasedSearchExplorer(_: Props) {
     [chartValueFilters],
   )
 
+
+
   const combinedChartPayload = useMemo(() => {
     if (!activeViewDim) return null
     const dimA = activeViewDim
-    const extras = combinedChartDims.filter((id) => id !== dimA).slice(0, COMBINED_CHART_MAX_EXTRA_DIMS)
+    const extras = dimCardPreview
+      ? []
+      : combinedChartDims.filter((id) => id !== dimA).slice(0, COMBINED_CHART_MAX_EXTRA_DIMS)
     const labelA = DIMENSIONS.find((d) => d.id === dimA)?.label ?? dimA
     const extraLabels = extras.map((id) => DIMENSIONS.find((d) => d.id === id)?.label ?? id)
     const catLimitA = extras.length >= 2 ? COMBINED_CHART_MAX_CATS_3WAY : COMBINED_CHART_MAX_CATS
@@ -2170,7 +2196,8 @@ export function NeedBasedSearchExplorer(_: Props) {
         allOptsC.length > optsC.length ||
         truncatedSeries,
     }
-  }, [activeViewDim, combinedChartDims, dimFilterOptions, employeeRows, isChartValueVisible, showChartTrend])
+  }, [activeViewDim, combinedChartDims, dimCardPreview, dimFilterOptions, employeeRows, isChartValueVisible, showChartTrend])
+
 
   const pdfChartSlides = useMemo((): ExplorerPdfChartSlide[] => {
     const slides: ExplorerPdfChartSlide[] = []
@@ -2199,7 +2226,7 @@ export function NeedBasedSearchExplorer(_: Props) {
         employeeRows,
         dimFilterOptions,
         isChartValueVisible,
-        showChartTrend && index === 0 && isTemporalChartDim(dimId),
+        showChartTrend && isTemporalChartDim(dimId),
       )
       slides.push({ title, role, ...bundle })
     })
@@ -2234,23 +2261,6 @@ export function NeedBasedSearchExplorer(_: Props) {
     combinedChartPayload,
   ])
 
-  const toggleChartValueVisible = useCallback((dim: DimId, value: string) => {
-    setChartValueFilters((prev) => {
-      const next = { ...prev }
-      const base = next[dim] ? new Set(next[dim]) : new Set(dimFilterOptions[dim] ?? [])
-      if (base.has(value)) base.delete(value)
-      else base.add(value)
-      next[dim] = base
-      return next
-    })
-  }, [dimFilterOptions])
-
-  const clearChartValuesForDim = useCallback((dim: DimId) => {
-    setChartValueFilters((prev) => ({
-      ...prev,
-      [dim]: new Set(),
-    }))
-  }, [])
 
   const renderCombinedCompositionInsight = () => {
     if (!combinedChartPayload) {
@@ -2407,6 +2417,26 @@ export function NeedBasedSearchExplorer(_: Props) {
       </section>
     )
   }
+
+
+  const toggleChartValueVisible = useCallback((dim: DimId, value: string) => {
+    setChartValueFilters((prev) => {
+      const next = { ...prev }
+      const base = next[dim] ? new Set(next[dim]) : new Set(dimFilterOptions[dim] ?? [])
+      if (base.has(value)) base.delete(value)
+      else base.add(value)
+      next[dim] = base
+      return next
+    })
+  }, [dimFilterOptions])
+
+  const clearChartValuesForDim = useCallback((dim: DimId) => {
+    setChartValueFilters((prev) => ({
+      ...prev,
+      [dim]: new Set(),
+    }))
+  }, [])
+
 
   return (
     <div className="space-y-4">
@@ -2712,36 +2742,60 @@ export function NeedBasedSearchExplorer(_: Props) {
                   </div>
                 </div>
                 <p className="mb-2 px-0.5 text-[10px] leading-relaxed text-slate-500">
-                  Tarik dimensi dari panel kiri ke sini. Klik kartu untuk memilih dimensi 1 pada chart gabungan.
+                  Tarik dimensi ke sini untuk filter prioritas. Klik kartu untuk menampilkan chart dimensi tersebut;
+                  mix D2–D3 lewat Chart dimensi (dimensi di sini tidak muncul di daftar mix).
                 </p>
                 <div
                   className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pb-1 pt-0.5"
                   aria-label="Dimensi terpilih (drop zone)"
                 >
-                  {stagedDims.map((id) => {
+                  {stagedDims.map((id, index) => {
                     const d = DIMENSIONS.find((x) => x.id === id)
                     if (!d) return null
-                    const isActive = activeViewDim === d.id
+                    const isDim1Chart = activeViewDim === d.id
+                    const isDragging = reorderDimId === d.id
                     return (
                       <div
                         key={d.id}
+                        draggable
+                        onDragStart={() => {
+                          suppressCardClickRef.current = false
+                          setReorderDimId(d.id)
+                        }}
+                        onDragEnd={() => {
+                          setReorderDimId(null)
+                          suppressCardClickRef.current = true
+                        }}
+                        onDragOver={(e) => {
+                          if (reorderDimId && reorderDimId !== d.id) e.preventDefault()
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault()
+                          if (reorderDimId) moveStagedDim(reorderDimId, index)
+                          setReorderDimId(null)
+                        }}
                         role="button"
                         tabIndex={0}
-                        onClick={() => setFocusedDim(d.id)}
+                        onClick={() => {
+                          if (suppressCardClickRef.current) {
+                            suppressCardClickRef.current = false
+                            return
+                          }
+                          selectDimCardForChart(d.id)
+                        }}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault()
-                            setFocusedDim(d.id)
+                            selectDimCardForChart(d.id)
                           }
                         }}
                         className={[
-                          'group flex w-full flex-col rounded-lg border text-left transition-colors duration-150',
-                          isActive
-                            ? 'cursor-pointer border-[#1d6fd6] bg-white px-2.5 py-2.5 shadow-md ring-2 ring-[#1d6fd6]/25'
-                            : 'cursor-pointer border-slate-200/90 bg-white/90 px-2 py-2 shadow-sm hover:border-[#1d6fd6]/35 hover:bg-white',
+                          'group flex w-full flex-col rounded-lg border text-left transition-colors duration-150 cursor-pointer',
+                          isDim1Chart
+                            ? 'border-[#1d6fd6] bg-white px-2.5 py-2.5 shadow-md ring-2 ring-[#1d6fd6]/25'
+                            : 'border-slate-200/90 bg-white/90 px-2 py-2 shadow-sm hover:border-[#1d6fd6]/35 hover:bg-white',
+                          isDragging ? 'opacity-55' : '',
                         ].join(' ')}
-                        title="Klik sebagai dimensi 1 pada chart gabungan"
-                        aria-pressed={isActive}
                       >
                         <div className="flex items-start gap-2">
                           <span className="mt-0.5 shrink-0 opacity-95">
@@ -2750,12 +2804,23 @@ export function NeedBasedSearchExplorer(_: Props) {
                               compact
                               variant="rail"
                               theme="light"
-                              active={isActive}
+                              active={isDim1Chart}
                               highlight={false}
                             />
                           </span>
                           <span className="min-w-0 flex-1">
-                            <span className="block text-sm font-medium leading-tight text-navy-900">{d.label}</span>
+                            <span className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-sm font-medium leading-tight text-navy-900">{d.label}</span>
+                              {isDim1Chart ? (
+                                <span className="rounded bg-[#1d6fd6]/15 px-1 py-0.5 text-[9px] font-bold uppercase text-[#1d6fd6]">
+                                  D1 · chart
+                                </span>
+                              ) : (
+                                <span className="rounded bg-slate-100 px-1 py-0.5 text-[9px] font-bold uppercase text-slate-600">
+                                  Filter
+                                </span>
+                              )}
+                            </span>
                             <span className="mt-0.5 block text-[10px] leading-snug text-slate-600">{d.hint}</span>
                           </span>
                           <button
@@ -2817,14 +2882,14 @@ export function NeedBasedSearchExplorer(_: Props) {
                     <div className="min-w-0 flex-1">
                       <p className="text-xs font-bold uppercase tracking-[0.12em] text-slate-500 sm:text-sm">Chart gabungan</p>
                       <p className="mt-1 text-sm leading-relaxed text-slate-700">
-                        Dimensi 1 dari kartu aktif di ruang pilihan
+                        Setiap dimensi di ruang pilihan hanya untuk filter prioritas. Klik kartu untuk dimensi 1 chart; pilih dimensi 2–3 lewat
                         {activeViewDimMeta ? (
                           <>
                             {' '}
                             (<span className="font-semibold text-navy-900">{activeViewDimMeta.label}</span>)
                           </>
                         ) : null}
-                        . Chart dimensi 1 tampil otomatis; pilih 1–2 dimensi lewat{' '}
+                        <span className="font-medium">Chart dimensi</span> (tidak menampilkan dimensi yang sudah di ruang pilihan) untuk mix
                         <span className="font-medium">Chart dimensi</span> (maks. 2) untuk komposisi hingga 3 dimensi
                         {showGeoMap ? '; gunakan peta di atas untuk filter wilayah' : ''}
                         {chartTrendEligible
@@ -2834,6 +2899,15 @@ export function NeedBasedSearchExplorer(_: Props) {
                       </p>
                     </div>
                     <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      {combinedChartDims.length > 0 && dimCardPreview ? (
+                        <button
+                          type="button"
+                          onClick={() => setDimCardPreview(false)}
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[#1d6fd6]/40 bg-[#1d6fd6]/8 px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-navy-900 shadow-sm transition hover:bg-[#1d6fd6]/12"
+                        >
+                          Chart mix ({combinedChartDimMetas.map((m) => m?.label).filter(Boolean).join(' × ')})
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         onClick={() => {
@@ -2875,7 +2949,7 @@ export function NeedBasedSearchExplorer(_: Props) {
                                 <p className="mt-0.5 text-sm font-semibold text-navy-900 sm:text-base">
                                   {activeViewDimMeta?.label ?? '—'}
                                 </p>
-                                <p className="mt-1 text-xs leading-snug text-slate-500">Aktif di ruang pilihan</p>
+                                <p className="mt-1 text-xs leading-snug text-slate-500">Dimensi 1 chart (klik kartu di ruang pilihan)</p>
                               </div>
                               {combinedChartDimMetas.length > 0 ? (
                                 <div className="flex flex-wrap items-center gap-1.5">
@@ -2997,11 +3071,7 @@ export function NeedBasedSearchExplorer(_: Props) {
                                       role="option"
                                       aria-selected={selected}
                                       disabled={atMax}
-                                      onClick={() => {
-                                        const wasSelected = combinedChartDims.includes(d.id)
-                                        toggleCombinedChartDim(d.id)
-                                        if (!wasSelected && !activeDims.has(d.id)) addStagedDim(d.id)
-                                      }}
+                                      onClick={() => toggleCombinedChartDim(d.id)}
                                       className={[
                                         'flex w-full items-center gap-2 rounded-md border px-2 py-2 text-left transition',
                                         selected
@@ -3150,15 +3220,17 @@ export function NeedBasedSearchExplorer(_: Props) {
                                 const options = dimFilterOptions[id] ?? []
                                 const stored = chartValueFilters[id]
                                 const checkedSet = stored ?? new Set(options)
-                                const extraIdx = combinedChartDims.indexOf(id)
+                                const mixIdx = combinedChartDims.indexOf(id)
                                 const roleLabel =
                                   id === activeViewDim
-                                    ? 'Dimensi 1'
-                                    : extraIdx === 0
-                                      ? 'Dimensi 2'
-                                      : extraIdx === 1
-                                        ? 'Dimensi 3'
-                                        : null
+                                    ? 'Dimensi 1 (chart)'
+                                    : mixIdx === 0
+                                      ? 'Dimensi 2 (mix)'
+                                      : mixIdx === 1
+                                        ? 'Dimensi 3 (mix)'
+                                        : stagedDims.includes(id)
+                                          ? 'Filter prioritas'
+                                          : null
                                 return (
                                   <div
                                     key={id}
@@ -3208,69 +3280,12 @@ export function NeedBasedSearchExplorer(_: Props) {
                               })
                               )}
                             </div>
-                            <div className="mt-2 border-t border-slate-200/80 pt-2">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setShowFilteredEmployees(true)
-                                  setChartFilterPanelOpen(false)
-                                }}
-                                className="inline-flex w-full items-center justify-center rounded-lg border border-[#1d6fd6]/35 bg-[#1d6fd6]/8 px-2.5 py-2 text-[10px] font-semibold uppercase tracking-wide text-navy-900 transition hover:border-[#1d6fd6]/50 hover:bg-[#1d6fd6]/12"
-                              >
-                                Tampilkan karyawan
-                              </button>
-                            </div>
                           </div>
                         </aside>
                       </>
                     ) : null}
                   </div>
                 </section>
-                {showFilteredEmployees ? (
-                  <section className="mt-3 rounded-lg border border-slate-200/90 bg-white p-3 ring-1 ring-slate-900/[0.03]">
-                    <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200/80 pb-2">
-                      <div>
-                        <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-slate-500">
-                          Karyawan terfilter
-                        </p>
-                        <p className="mt-0.5 text-xs font-semibold text-navy-900">
-                          {employeeRows.length.toLocaleString('id-ID')} karyawan sesuai filter chart
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setShowFilteredEmployees(false)}
-                        className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-600 shadow-sm transition hover:bg-slate-50"
-                      >
-                        Sembunyikan
-                      </button>
-                    </div>
-                    <div className="mt-2 overflow-x-auto">
-                      <table className="min-w-full border-separate border-spacing-0">
-                        <thead>
-                          <tr className="text-left text-[10px] uppercase tracking-wide text-slate-500">
-                            <th className="border-b border-slate-200 px-2 py-1.5">Nama</th>
-                            <th className="border-b border-slate-200 px-2 py-1.5">Unit</th>
-                            <th className="border-b border-slate-200 px-2 py-1.5">Jenis</th>
-                            <th className="border-b border-slate-200 px-2 py-1.5">Provinsi</th>
-                            <th className="border-b border-slate-200 px-2 py-1.5">Kota</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {employeeRows.map((row) => (
-                            <tr key={row.key} className="text-[11px] text-slate-700">
-                              <td className="border-b border-slate-100 px-2 py-1.5">{row.name}</td>
-                              <td className="border-b border-slate-100 px-2 py-1.5">{row.unit}</td>
-                              <td className="border-b border-slate-100 px-2 py-1.5">{row.jenisPegawai}</td>
-                              <td className="border-b border-slate-100 px-2 py-1.5">{row.provinsi}</td>
-                              <td className="border-b border-slate-100 px-2 py-1.5">{row.kota}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </section>
-                ) : null}
                 </>
               )}
             </div>
